@@ -1,0 +1,38 @@
+[package]
+name = "dealer-mcp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "MCP server exposing DEALER clinical reasoning to Claude Code"
+
+[[bin]]
+name = "dealer-mcp"
+path = "src/main.rs"
+
+[dependencies]
+# DEALER crates (path deps to sibling repo)
+dealer-core = { path = "../dealer/crates/dealer-core", features = ["serde"] }
+dealer-reasoner = { path = "../dealer/crates/dealer-reasoner", features = ["serde"] }
+dealer-taxonomy = { path = "../dealer/crates/dealer-taxonomy" }
+dealer-bayes = { path = "../dealer/crates/dealer-bayes" }
+dealer-embed = { path = "../dealer/crates/dealer-embed" }
+dealer-vector = { path = "../dealer/crates/dealer-vector" }
+
+# MCP / JSON-RPC
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+# Hash maps
+rustc-hash = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
