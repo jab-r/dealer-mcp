@@ -38,9 +38,13 @@ struct Args {
     #[arg(long)]
     bayes_config: Option<String>,
 
-    /// CPT strategy: 0 = NoisyOrFromDegrees, 1 = DegreeAsConditional, 2 = Uniform.
-    #[arg(long, default_value = "0")]
-    cpt_strategy: u8,
+    /// Path to a pre-built Bayes network snapshot (.bayes.bin).
+    #[arg(long)]
+    bayes_snapshot: Option<String>,
+
+    /// Path to concept_labels.tsv (IRI\tlabel) for human-readable names.
+    #[arg(long)]
+    labels: Option<String>,
 }
 
 fn main() {
@@ -58,8 +62,9 @@ fn main() {
         args.index.as_deref(),
         args.dimension,
         args.threshold,
+        args.bayes_snapshot.as_deref(),
         args.bayes_config.as_deref(),
-        args.cpt_strategy,
+        args.labels.as_deref(),
     )
     .expect("failed to initialize DEALER state");
     info!("DEALER ready");

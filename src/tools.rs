@@ -2,6 +2,15 @@ use serde_json::{json, Value};
 
 use crate::state::DealerState;
 
+/// Build a JSON object for a concept IRI, including label if available.
+fn concept_json(state: &DealerState, iri: &str, degree: f64) -> Value {
+    let mut v = json!({ "iri": iri, "degree": degree });
+    if let Some(label) = state.label_for(iri) {
+        v["label"] = json!(label);
+    }
+    v
+}
+
 /// Return MCP tool definitions for tools/list.
 pub fn tool_definitions() -> Value {
     json!([
@@ -61,8 +70,8 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "diagnose",
-            "description": "Run Bayesian differential diagnosis for a patient. Returns ranked diagnoses with posterior probabilities, suggested next questions (value of information), and diagnostic entropy. Lower entropy = more diagnostic certainty. Higher VOI = more informative question to ask next.",
+            "name": "add_role",
+            "description": "Assert a SNOMED role on a patient's finding, wrapped in a role group. This triggers EL++ classification through SNOMED's defined concepts. E.g., findingSite(363698007) = Left upper limb structure(80768000).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -70,21 +79,51 @@ pub fn tool_definitions() -> Value {
                         "type": "string",
                         "description": "Patient/encounter identifier"
                     },
-                    "max_diagnoses": {
-                        "type": "integer",
-                        "description": "Max diagnoses to return (default: 10)"
+                    "role_iri": {
+                        "type": "string",
+                        "description": "SNOMED attribute IRI (e.g. http://snomed.info/id/363698007 for findingSite)"
                     },
-                    "max_questions": {
-                        "type": "integer",
-                        "description": "Max next-questions to return (default: 5)"
+                    "concept_iri": {
+                        "type": "string",
+                        "description": "Target concept IRI (e.g. http://snomed.info/id/80768000 for Left upper limb structure)"
+                    },
+                    "degree": {
+                        "type": "number",
+                        "description": "Fuzzy degree 0.0-1.0"
                     }
                 },
-                "required": ["patient_id"]
+                "required": ["patient_id", "role_iri", "concept_iri", "degree"]
+            }
+        },
+        {
+            "name": "diagnose",
+            "description": "Intersection-based differential diagnosis. For each asserted finding, queries UMLS disease associations, then ranks diseases by how many findings link to them (hit_count) and the sum of finding degrees (score). A disease matching 4/5 findings ranks above one matching 1/5. Returns ranked diseases with labels, hit counts, scores, and which findings provided the evidence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "findings": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "iri": { "type": "string", "description": "SNOMED concept IRI" },
+                                "degree": { "type": "number", "description": "Fuzzy degree 0.0-1.0" }
+                            },
+                            "required": ["iri", "degree"]
+                        },
+                        "description": "The findings to diagnose from (same as what was passed to add_findings)"
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": "Max diseases to return (default: 30)"
+                    }
+                },
+                "required": ["findings"]
             }
         },
         {
             "name": "get_labels",
-            "description": "Get raw fuzzy inferred labels for a patient (without Bayesian inference). Returns all concepts the reasoner inferred for this individual, sorted by degree descending. Faster than diagnose but no probabilistic ranking or VOI.",
+            "description": "Get inferred SNOMED hierarchy labels for a patient. Returns concepts the patient is classified under via EL++ subsumption (IS-A parents). Use 'diagnose' for differential diagnosis.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -98,32 +137,6 @@ pub fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["patient_id"]
-            }
-        },
-        {
-            "name": "update_evidence",
-            "description": "Update the evidence set for the current diagnostic session. Use this to add newly confirmed findings or rule out absent findings, then call diagnose again to get updated posteriors and next questions.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "positive": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "iri": { "type": "string" },
-                                "degree": { "type": "number" }
-                            },
-                            "required": ["iri", "degree"]
-                        },
-                        "description": "Findings confirmed present (IRI + degree)"
-                    },
-                    "ruled_out": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Concept IRIs explicitly ruled out by clinician"
-                    }
-                }
             }
         },
         {
@@ -147,9 +160,9 @@ pub fn call_tool(
         "link_terms" => tool_link_terms(args, state),
         "add_findings" => tool_add_findings(args, state),
         "add_relationship" => tool_add_relationship(args, state),
+        "add_role" => tool_add_role(args, state),
         "diagnose" => tool_diagnose(args, state),
         "get_labels" => tool_get_labels(args, state),
-        "update_evidence" => tool_update_evidence(args, state),
         "reset_patient" => tool_reset_patient(state),
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -261,60 +274,98 @@ fn tool_add_relationship(args: &Value, state: &mut DealerState) -> Result<Value,
     Ok(json!({ "ok": true }))
 }
 
-fn tool_diagnose(args: &Value, state: &mut DealerState) -> Result<Value, String> {
+fn tool_add_role(args: &Value, state: &mut DealerState) -> Result<Value, String> {
     let patient_id = args
         .get("patient_id")
         .and_then(|v| v.as_str())
         .ok_or("missing 'patient_id'")?;
-    let max_dx = args
-        .get("max_diagnoses")
+    let role_iri = args
+        .get("role_iri")
+        .and_then(|v| v.as_str())
+        .ok_or("missing 'role_iri'")?;
+    let concept_iri = args
+        .get("concept_iri")
+        .and_then(|v| v.as_str())
+        .ok_or("missing 'concept_iri'")?;
+    let degree = args
+        .get("degree")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0);
+
+    state.add_concept_role(patient_id, role_iri, concept_iri, degree)?;
+    Ok(json!({ "ok": true }))
+}
+
+fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
+    let findings_arr = args
+        .get("findings")
+        .and_then(|v| v.as_array())
+        .ok_or("missing 'findings' array")?;
+    let max_results = args
+        .get("max_results")
         .and_then(|v| v.as_u64())
-        .unwrap_or(10) as usize;
-    let max_q = args
-        .get("max_questions")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(5) as usize;
+        .unwrap_or(30) as usize;
 
-    // Build evidence from individual labels if not already set.
-    if state.evidence.is_none() {
-        state.evidence_from_individual(patient_id)?;
-    }
-
-    let diagnostics = state
-        .diagnostics
-        .as_ref()
-        .ok_or("Bayesian diagnostics not available")?;
-    let evidence = state.evidence.as_ref().unwrap();
-    let result = diagnostics.differential_with_voi(evidence);
-
-    let diagnoses: Vec<Value> = result
-        .posteriors
+    let findings: Vec<(String, f64)> = findings_arr
         .iter()
-        .take(max_dx)
-        .filter_map(|(cid, prob)| {
-            state
-                .resolve_iri(*cid)
-                .map(|iri| json!({ "iri": iri, "probability": prob }))
+        .filter_map(|f| {
+            let iri = f.get("iri")?.as_str()?.to_string();
+            let degree = f.get("degree")?.as_f64()?;
+            Some((iri, degree))
         })
         .collect();
 
-    let next_questions: Vec<Value> = result
-        .voi
-        .iter()
-        .take(max_q)
-        .filter_map(|(cid, voi)| {
-            state
-                .resolve_iri(*cid)
-                .map(|iri| json!({ "iri": iri, "information_value": voi }))
+    let results = state.differential(&findings);
+    let total = results.len();
+
+    let diagnoses: Vec<Value> = results
+        .into_iter()
+        .take(max_results)
+        .map(|entry| {
+            let evidence: Vec<Value> = entry.evidence
+                .iter()
+                .map(|(role_iri, finding_iri)| {
+                    let role_name = role_iri
+                        .rsplit_once('#')
+                        .map(|(_, f)| f)
+                        .unwrap_or(role_iri);
+                    let finding_label = state.label_for(finding_iri);
+                    let mut v = json!({
+                        "relationship": role_name,
+                        "finding_iri": finding_iri,
+                    });
+                    if let Some(l) = finding_label {
+                        v["finding"] = json!(l);
+                    }
+                    v
+                })
+                .collect();
+            // Deduplicate descendant diseases
+            let mut seen_diseases = std::collections::HashSet::new();
+            let diseases: Vec<Value> = entry.descendant_diseases.iter()
+                .filter(|(iri, _)| seen_diseases.insert(iri.clone()))
+                .map(|(iri, label)| json!({ "iri": iri, "label": label }))
+                .collect();
+
+            let mut v = json!({
+                "iri": entry.iri,
+                "hit_count": entry.hit_count,
+                "score": entry.score,
+                "evidence": evidence,
+                "via_diseases": diseases,
+            });
+            if let Some(ref l) = entry.label {
+                v["label"] = json!(l);
+            }
+            v
         })
         .collect();
 
+    let num_findings = findings.len();
     Ok(json!({
         "diagnoses": diagnoses,
-        "next_questions": next_questions,
-        "entropy": result.entropy,
-        "diagnosis_count": result.posteriors.len(),
-        "unobserved_count": result.voi.len()
+        "total_candidates": total,
+        "num_findings": num_findings,
     }))
 }
 
@@ -335,44 +386,16 @@ fn tool_get_labels(args: &Value, state: &DealerState) -> Result<Value, String> {
     let filtered: Vec<Value> = labels
         .into_iter()
         .filter(|(_, deg)| *deg >= min_degree)
-        .map(|(iri, deg)| json!({ "iri": iri, "degree": deg }))
+        .map(|(iri, deg)| concept_json(state, &iri, deg))
         .collect();
 
     Ok(json!({
         "labels": filtered,
-        "count": filtered.len()
-    }))
-}
-
-fn tool_update_evidence(args: &Value, state: &mut DealerState) -> Result<Value, String> {
-    let mut added = 0u32;
-    let mut ruled_out = 0u32;
-
-    if let Some(positives) = args.get("positive").and_then(|v| v.as_array()) {
-        for p in positives {
-            let iri = p.get("iri").and_then(|v| v.as_str()).unwrap_or("");
-            let degree = p.get("degree").and_then(|v| v.as_f64()).unwrap_or(1.0);
-            state.evidence_add_positive(iri, degree)?;
-            added += 1;
-        }
-    }
-
-    if let Some(negatives) = args.get("ruled_out").and_then(|v| v.as_array()) {
-        for n in negatives {
-            if let Some(iri) = n.as_str() {
-                state.evidence_rule_out(iri)?;
-                ruled_out += 1;
-            }
-        }
-    }
-
-    Ok(json!({
-        "positive_added": added,
-        "ruled_out": ruled_out
+        "count": filtered.len(),
     }))
 }
 
 fn tool_reset_patient(state: &mut DealerState) -> Result<Value, String> {
-    state.reset_patient();
+    state.reset_patient()?;
     Ok(json!({ "ok": true }))
 }

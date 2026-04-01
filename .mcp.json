@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "dealer-mcp": {
+      "command": "./target/release/dealer-mcp",
+      "args": [
+        "--tbox", "../dealer/snomed_umls_tbox.bin",
+        "--model", "../dealer/sapbert/onnx/model_quantized.onnx",
+        "--tokenizer", "../dealer/sapbert/tokenizer.json",
+        "--index", "../dealer/snomed_index/",
+        "--labels", "../dealer/concept_labels.tsv"
+      ]
+    }
+  }
+}

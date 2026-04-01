@@ -13,9 +13,8 @@ path = "src/main.rs"
 # DEALER crates (path deps to sibling repo)
 dealer-core = { path = "../dealer/crates/dealer-core", features = ["serde"] }
 dealer-reasoner = { path = "../dealer/crates/dealer-reasoner", features = ["serde"] }
-dealer-taxonomy = { path = "../dealer/crates/dealer-taxonomy" }
 dealer-bayes = { path = "../dealer/crates/dealer-bayes" }
-dealer-embed = { path = "../dealer/crates/dealer-embed" }
+dealer-embed = { path = "../dealer/crates/dealer-embed", features = ["download-binaries"] }
 dealer-vector = { path = "../dealer/crates/dealer-vector" }
 
 # MCP / JSON-RPC
