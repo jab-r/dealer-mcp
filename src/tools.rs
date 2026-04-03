@@ -166,6 +166,28 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "pubmed_search",
+            "description": "Generate PubMed search URLs for finding↔diagnosis associations. For each pair of clinical terms, constructs a PubMed MeSH search URL. Use this after generating a differential diagnosis to provide evidence links the clinician can review.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pairs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "finding": { "type": "string", "description": "Clinical finding term (e.g. 'Paresthesia')" },
+                                "diagnosis": { "type": "string", "description": "Diagnosis term (e.g. 'Polyneuropathy')" }
+                            },
+                            "required": ["finding", "diagnosis"]
+                        },
+                        "description": "Finding-diagnosis pairs to search PubMed for"
+                    }
+                },
+                "required": ["pairs"]
+            }
+        },
+        {
             "name": "reset_patient",
             "description": "Reset the reasoner to its TBox-only state, discarding all patient findings and evidence. Call this between patients or to start a fresh encounter.",
             "inputSchema": {
@@ -190,6 +212,7 @@ pub fn call_tool(
         "diagnose" => tool_diagnose(args, state),
         "get_labels" => tool_get_labels(args, state),
         "lookup_prevalence" => tool_lookup_prevalence(args, state),
+        "pubmed_search" => tool_pubmed_search(args),
         "reset_patient" => tool_reset_patient(state),
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -491,6 +514,47 @@ fn tool_lookup_prevalence(args: &Value, state: &DealerState) -> Result<Value, St
         "prevalences": prevalences,
         "not_found": not_found,
     }))
+}
+
+fn tool_pubmed_search(args: &Value) -> Result<Value, String> {
+    let pairs = args
+        .get("pairs")
+        .and_then(|v| v.as_array())
+        .ok_or("missing 'pairs' array")?;
+
+    let mut results = Vec::new();
+
+    for pair in pairs {
+        let finding = pair
+            .get("finding")
+            .and_then(|v| v.as_str())
+            .ok_or("each pair needs 'finding'")?;
+        let diagnosis = pair
+            .get("diagnosis")
+            .and_then(|v| v.as_str())
+            .ok_or("each pair needs 'diagnosis'")?;
+
+        // URL-encode the MeSH search query
+        let query = format!(
+            "\"{}\"[Title/Abstract] AND \"{}\"[Title/Abstract]",
+            finding, diagnosis
+        );
+        let encoded = query
+            .replace(' ', "+")
+            .replace('"', "%22")
+            .replace('[', "%5B")
+            .replace(']', "%5D")
+            .replace('/', "%2F");
+        let url = format!("https://pubmed.ncbi.nlm.nih.gov/?term={}", encoded);
+
+        results.push(json!({
+            "finding": finding,
+            "diagnosis": diagnosis,
+            "pubmed_url": url,
+        }));
+    }
+
+    Ok(json!({ "results": results }))
 }
 
 fn tool_reset_patient(state: &mut DealerState) -> Result<Value, String> {

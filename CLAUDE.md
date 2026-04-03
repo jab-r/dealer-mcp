@@ -40,6 +40,7 @@ The LLM-augmented diagnostic pipeline uses DEALER for concept grounding and prev
 5. **`link_terms`** — ground each candidate diagnosis text to a SNOMED IRI
 6. **`lookup_prevalence`** — get disease prevalence (per 100K population) for each grounded diagnosis IRI
 7. **LLM computes ranked differential** — `posterior ∝ likelihood × prevalence` for each candidate, sorted descending
+8. **`pubmed_search`** — generate PubMed search URLs for key finding↔diagnosis pairs so the clinician can review the evidence
 
 ### Why the LLM provides the medical knowledge
 
@@ -52,6 +53,7 @@ SNOMED OWL provides structural attributes (finding site, morphology) but not "th
 - **`add_relationship`** — assert property relationships between individuals
 - **`add_role`** — assert a SNOMED role on a patient's finding (findingSite, etc.)
 - **`lookup_prevalence`** — look up disease prevalence (per 100K) for SNOMED IRIs. Use for Bayesian prior estimation after LLM generates candidate diagnoses.
+- **`pubmed_search`** — generate PubMed search URLs for finding↔diagnosis pairs. Provide evidence links the clinician can click to review the literature supporting each diagnostic association.
 - **`diagnose`** — Bayesian differential via pre-built Bayes network (requires `--bayes` flag, optional/deprecated in favor of LLM pipeline)
 - **`get_labels`** — raw fuzzy inferred labels (SNOMED IS-A hierarchy, not diagnoses)
 - **`reset_patient`** — reset ABox for next encounter
