@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
-use dealer_bayes::{BayesConfig, BayesDiagnostics, BayesNetSnapshot, EvidenceSet, TaxonomyBayesBuilder};
+use dealer_bayes::{BayesConfig, BayesDiagnostics, BayesNetSnapshot, TaxonomyBayesBuilder};
 use dealer_core::degree::Degree;
 use dealer_core::{ConceptId, IndividualId, NormalizedAxiom, RoleId, TNorm};
 use dealer_reasoner::snapshot::ReasonerSnapshot;
 use dealer_reasoner::Reasoner;
 use rustc_hash::FxHashMap;
 use tracing::info;
+
 
 /// Long-lived DEALER state held across the MCP session.
 pub struct DealerState {
@@ -18,10 +19,12 @@ pub struct DealerState {
     pub individual_iri_map: HashMap<String, IndividualId>,
     pub next_individual_id: u32,
     pub linker: Option<dealer_embed::ConceptLinker>,
-    pub diagnostics: Option<BayesDiagnostics>,
-    pub evidence: Option<EvidenceSet>,
     /// IRI → human-readable label from concept_labels.tsv.
     pub label_map: HashMap<String, String>,
+    /// Bayesian diagnostic engine (loaded from snapshot).
+    pub bayes: Option<BayesDiagnostics>,
+    /// Disease prevalence per 100K population, keyed by IRI.
+    pub prevalence_map: HashMap<String, f64>,
     /// Path to TBox snapshot for full reset.
     tbox_path: String,
 }
@@ -34,19 +37,23 @@ impl DealerState {
         index_path: Option<&str>,
         dimension: usize,
         threshold: f32,
-        bayes_snapshot_path: Option<&str>,
-        bayes_config_path: Option<&str>,
         labels_path: Option<&str>,
+        prevalence_path: Option<&str>,
+        bayes_path: Option<&str>,
+        bayes_config_path: Option<&str>,
     ) -> Result<Self, String> {
+        use std::time::Instant;
+
         // ── Load TBox snapshot ─────────────────────────────────────────
+        let t = Instant::now();
         let snapshot = ReasonerSnapshot::load(tbox_path)?;
         let num_named = snapshot.num_named();
         let num_roles = snapshot.num_roles();
         let (reasoner, concept_map, role_map) = snapshot.into_parts();
 
         info!(
-            "TBox loaded: {} named concepts, {} roles",
-            num_named, num_roles
+            "TBox loaded in {:?}: {} named concepts, {} roles",
+            t.elapsed(), num_named, num_roles
         );
 
         let reverse_concept_map: HashMap<ConceptId, String> = concept_map
@@ -95,29 +102,55 @@ impl DealerState {
             }
         };
 
-        // ── Bayes network: load snapshot or build flat uniform fallback ──
-        let net = if let Some(snap_path) = bayes_snapshot_path {
-            info!("loading pre-built Bayes network: {}", snap_path);
-            let snap = BayesNetSnapshot::load(snap_path)?;
-            let net = snap
-                .into_net()
-                .map_err(|e| format!("bayes net: {e}"))?;
-            info!("Bayes network loaded: {} nodes", net.node_count());
-            net
-        } else {
-            info!("no Bayes snapshot — using flat uniform fallback");
-            let named: Vec<_> = concept_map.values().copied().collect();
-            dealer_bayes::BayesNet::flat_uniform(&named, 0.5)
-                .map_err(|e| format!("flat uniform bayes: {e}"))?
+        // ── Prevalence data (optional) ────────────────────────────────
+        let prevalence_map = match prevalence_path {
+            Some(path) => {
+                info!("loading prevalence data: {}", path);
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| format!("prevalence file: {e}"))?;
+                let map: HashMap<String, f64> = text
+                    .lines()
+                    .filter_map(|line| {
+                        let parts: Vec<&str> = line.split('\t').collect();
+                        if parts.len() < 2 { return None; }
+                        let iri = parts[0].to_string();
+                        let per_100k: f64 = parts[1].parse().ok()?;
+                        Some((iri, per_100k))
+                    })
+                    .collect();
+                info!("loaded {} prevalence entries", map.len());
+                map
+            }
+            None => {
+                info!("no prevalence file — lookup_prevalence tool disabled");
+                HashMap::new()
+            }
         };
 
-        let config = match bayes_config_path {
-            Some(path) => BayesConfig::load(std::path::Path::new(path))
-                .map_err(|e| format!("bayes config: {e}"))?,
-            None => BayesConfig::empty(),
+        // ── Bayes network (optional) ─────────────────────────────────
+        let bayes = match bayes_path {
+            Some(path) => {
+                info!("loading Bayes network snapshot: {}", path);
+                let snap = BayesNetSnapshot::load(path)?;
+                info!("Bayes network: {} nodes", snap.node_count());
+                let net = snap.into_net().map_err(|e| format!("bayes net: {e}"))?;
+
+                let config = match bayes_config_path {
+                    Some(cp) => BayesConfig::load(std::path::Path::new(cp))
+                        .map_err(|e| format!("bayes config: {e}"))?,
+                    None => BayesConfig::empty(),
+                };
+                let bridge = TaxonomyBayesBuilder::build_bridge(&config);
+                let diag = BayesDiagnostics::new(net, bridge);
+                info!("Bayes diagnostics engine ready");
+                Some(diag)
+            }
+            None => {
+                info!("no Bayes snapshot — bayes_diagnose tool disabled");
+                None
+            }
         };
-        let bridge = TaxonomyBayesBuilder::build_bridge(&config);
-        let diagnostics = BayesDiagnostics::new(net, bridge);
+
         Ok(Self {
             reasoner,
             concept_map,
@@ -127,9 +160,9 @@ impl DealerState {
             individual_iri_map: HashMap::new(),
             next_individual_id: 0,
             linker,
-            diagnostics: Some(diagnostics),
-            evidence: None,
             label_map,
+            prevalence_map,
+            bayes,
             tbox_path: tbox_path.to_string(),
         })
     }
@@ -279,42 +312,6 @@ impl DealerState {
         )
     }
 
-    /// Build an evidence set from an individual's labels.
-    pub fn evidence_from_individual(&mut self, individual_iri: &str) -> Result<(), String> {
-        let ind_id = *self
-            .individual_iri_map
-            .get(individual_iri)
-            .ok_or("individual not found")?;
-        let labels = self
-            .reasoner
-            .individual_labels(ind_id)
-            .ok_or("no labels for individual")?;
-        self.evidence = Some(EvidenceSet::from_labels(&labels));
-        Ok(())
-    }
-
-    /// Add positive evidence.
-    pub fn evidence_add_positive(&mut self, concept_iri: &str, degree: f64) -> Result<(), String> {
-        let concept_id = *self
-            .concept_map
-            .get(concept_iri)
-            .ok_or_else(|| format!("concept not in TBox: {concept_iri}"))?;
-        let ev = self.evidence.get_or_insert_with(EvidenceSet::empty);
-        ev.positive.insert(concept_id, Degree::new(degree));
-        Ok(())
-    }
-
-    /// Rule out a concept.
-    pub fn evidence_rule_out(&mut self, concept_iri: &str) -> Result<(), String> {
-        let concept_id = *self
-            .concept_map
-            .get(concept_iri)
-            .ok_or_else(|| format!("concept not in TBox: {concept_iri}"))?;
-        let ev = self.evidence.get_or_insert_with(EvidenceSet::empty);
-        ev.rule_out(concept_id);
-        Ok(())
-    }
-
     /// Reset to TBox-only state by reloading from snapshot file.
     /// This discards all ABox assertions and individuals.
     pub fn reset_patient(&mut self) -> Result<(), String> {
@@ -334,7 +331,6 @@ impl DealerState {
             .collect();
         self.individual_iri_map.clear();
         self.next_individual_id = 0;
-        self.evidence = None;
         info!("reset complete");
         Ok(())
     }
@@ -348,123 +344,5 @@ impl DealerState {
     pub fn label_for(&self, iri: &str) -> Option<&str> {
         self.label_map.get(iri).map(|s| s.as_str())
     }
-
-    /// SNOMED structural differential diagnosis.
-    ///
-    /// For each finding F, finds descendants of F in the classified taxonomy.
-    /// Descendants include specific disease variants like "Sciatica due to disc herniation".
-    /// Extracts "Due to" (42752001) and "Causative agent" (246075003) role targets
-    /// from those descendants — these are the causes/diagnoses.
-    ///
-    /// Scores causes by: (1) how many findings link to them, (2) sum of finding degrees.
-    pub fn differential(
-        &self,
-        findings: &[(String, f64)],
-    ) -> Vec<DifferentialEntry> {
-        // Resolve "Due to" and "Causative agent" role IDs
-        let causal_roles: Vec<(RoleId, &str)> = [
-            ("http://snomed.info/id/42752001", "due_to"),
-            ("http://snomed.info/id/246075003", "causative_agent"),
-            ("http://snomed.info/id/255234002", "after"),
-        ]
-        .iter()
-        .filter_map(|(iri, name)| {
-            self.role_map.get(*iri).map(|&rid| (rid, *name))
-        })
-        .collect();
-
-        if causal_roles.is_empty() {
-            return Vec::new();
-        }
-
-        // cause ConceptId -> accumulated evidence
-        let mut cause_evidence: HashMap<ConceptId, DifferentialAccum> = HashMap::new();
-        // Also collect the descendant diseases themselves (the "due to" concepts)
-        let mut descendant_diseases: HashMap<ConceptId, Vec<(String, String)>> = HashMap::new();
-
-        for (finding_iri, finding_degree) in findings {
-            let concept_id = match self.concept_map.get(finding_iri.as_str()) {
-                Some(&id) => id,
-                None => continue,
-            };
-
-            // Find descendants of this finding in the taxonomy
-            let descendants = self.reasoner.find_descendants(concept_id);
-
-            for desc_id in descendants {
-                // Check if this descendant has causal role targets
-                if let Some(targets) = self.reasoner.concept_role_targets(desc_id) {
-                    for &(role_id, role_name) in &causal_roles {
-                        if let Some(concepts) = targets.get(&role_id) {
-                            let desc_iri = self.reverse_concept_map.get(&desc_id)
-                                .cloned().unwrap_or_default();
-                            let desc_label = self.label_map.get(&desc_iri)
-                                .cloned().unwrap_or_else(|| desc_iri.clone());
-
-                            for (cause_id, _degree) in concepts {
-                                let entry = cause_evidence
-                                    .entry(*cause_id)
-                                    .or_insert_with(|| DifferentialAccum {
-                                        hit_count: 0,
-                                        score: 0.0,
-                                        evidence: Vec::new(),
-                                    });
-                                entry.hit_count += 1;
-                                entry.score += finding_degree;
-                                entry.evidence.push((
-                                    format!("{} (via {})", role_name, desc_label),
-                                    finding_iri.clone(),
-                                ));
-
-                                // Track the descendant disease
-                                descendant_diseases
-                                    .entry(*cause_id)
-                                    .or_default()
-                                    .push((desc_iri.clone(), desc_label.clone()));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut results: Vec<DifferentialEntry> = cause_evidence
-            .into_iter()
-            .filter_map(|(cause_id, accum)| {
-                let iri = self.reverse_concept_map.get(&cause_id)?.clone();
-                let label = self.label_map.get(&iri).cloned();
-                let diseases = descendant_diseases.get(&cause_id).cloned().unwrap_or_default();
-                Some(DifferentialEntry {
-                    iri,
-                    label,
-                    hit_count: accum.hit_count,
-                    score: accum.score,
-                    evidence: accum.evidence,
-                    descendant_diseases: diseases,
-                })
-            })
-            .collect();
-
-        results.sort_by(|a, b| {
-            b.hit_count.cmp(&a.hit_count)
-                .then(b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
-        });
-        results
-    }
-}
-
-struct DifferentialAccum {
-    hit_count: u32,
-    score: f64,
-    evidence: Vec<(String, String)>,
-}
-
-pub struct DifferentialEntry {
-    pub iri: String,
-    pub label: Option<String>,
-    pub hit_count: u32,
-    pub score: f64,
-    pub evidence: Vec<(String, String)>,
-    pub descendant_diseases: Vec<(String, String)>,  // (iri, label) of "X due to Y" concepts
 }
 

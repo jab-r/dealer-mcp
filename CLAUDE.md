@@ -2,7 +2,7 @@
 
 ## Project
 
-dealer-mcp is an MCP (Model Context Protocol) server that exposes the DEALER clinical reasoning engine to Claude Code. It loads a pre-classified SNOMED CT TBox snapshot and optional SapBERT concept linker at startup, then serves tools over stdin/stdout JSON-RPC for clinical term linking, patient finding assertion, and Bayesian differential diagnosis.
+dealer-mcp is an MCP (Model Context Protocol) server that exposes the DEALER clinical reasoning engine to Claude Code. It loads a pre-classified SNOMED CT TBox snapshot and optional SapBERT concept linker at startup, then serves tools over stdin/stdout JSON-RPC for clinical term linking, patient finding assertion, and differential diagnosis.
 
 ## Build
 
@@ -18,31 +18,40 @@ Depends on sibling repos via path dependencies:
 
 ```bash
 ./target/release/dealer-mcp \
-    --tbox ../dealer/snomed_tbox.bin \
+    --tbox ../dealer/snomed_umls_tbox.bin \
     --model ../dealer/sapbert/onnx/model_quantized.onnx \
     --tokenizer ../dealer/sapbert/tokenizer.json \
     --index ../dealer/snomed_index/ \
+    --labels ../dealer/concept_labels.tsv \
+    --prevalence ../dealer/prevalence.tsv \
     --dimension 768
 ```
 
-## Clinical Workflow
+## Clinical Diagnostic Workflow
 
-The primary diagnostic flow is: `reset_patient` → `link_terms` → `add_findings` → `get_associations` → `get_labels`
+The LLM-augmented diagnostic pipeline uses DEALER for concept grounding and prevalence calibration, with the LLM providing medical knowledge about which findings suggest which diagnoses.
 
-1. `reset_patient` — clear previous encounter
-2. `link_terms` — map free-text clinical terms to SNOMED IRIs
-3. `add_findings` — assert findings into the EL++ reasoner (triggers re-saturation)
-4. **`get_associations`** — **THIS IS THE KEY TOOL.** Returns diseases/conditions linked to the patient's findings via UMLS relationship edges (manifestation_of, disease_has_finding, clinically_associated_with, etc.). This is how symptoms get linked to diagnoses. Always call this after add_findings.
-5. `get_labels` — returns the inferred SNOMED hierarchy (IS-A parents of findings, useful for understanding categorization but NOT for diagnosis)
+### Steps
+
+1. **`reset_patient`** — clear previous encounter
+2. **`link_terms`** — map free-text clinical findings to SNOMED IRIs (e.g., "numbness in feet" → Paresthesia http://snomed.info/id/91019004)
+3. **`add_findings`** — assert grounded findings into the EL++ reasoner with fuzzy degrees
+4. **LLM generates candidate diagnoses** — given the linked findings (text + IRI + label), the LLM uses its medical knowledge to propose candidate diagnoses with likelihood estimates (0-1). This is where the disease↔finding association knowledge comes from.
+5. **`link_terms`** — ground each candidate diagnosis text to a SNOMED IRI
+6. **`lookup_prevalence`** — get disease prevalence (per 100K population) for each grounded diagnosis IRI
+7. **LLM computes ranked differential** — `posterior ∝ likelihood × prevalence` for each candidate, sorted descending
+
+### Why the LLM provides the medical knowledge
+
+SNOMED OWL provides structural attributes (finding site, morphology) but not "this finding suggests this diagnosis." UMLS MRREL has_manifestation is sparse (OMIM genetics only). MEDLINE co-occurrence is noisy (connects findings to procedures and demographics). The LLM already has comprehensive medical knowledge from training data — it knows that paresthesia + proximal weakness suggests polyneuropathy.
 
 ## MCP Tools
 
-- `link_terms` — free text clinical terms → SNOMED IRIs via SapBERT embedding
-- `add_findings` — assert findings (IRI + degree) into reasoner for a patient
-- `add_relationship` — assert property relationships between individuals
-- `add_role` — assert a SNOMED role on a patient's finding (findingSite, etc.)
-- `get_associations` — **diseases/conditions associated with findings via UMLS edges** (manifestation_of, disease_has_finding, etc.). This is the differential diagnosis tool. Supports `role_filter` and `min_degree`.
-- `get_labels` — raw fuzzy inferred labels (SNOMED IS-A hierarchy, not diagnoses)
-- `diagnose` — Bayesian differential (experimental, high entropy on large ontologies)
-- `update_evidence` — add/rule-out evidence for Bayesian diagnosis
-- `reset_patient` — reset ABox for next encounter
+- **`link_terms`** — free text clinical terms → SNOMED IRIs via SapBERT embedding similarity
+- **`add_findings`** — assert findings (IRI + degree) into reasoner for a patient
+- **`add_relationship`** — assert property relationships between individuals
+- **`add_role`** — assert a SNOMED role on a patient's finding (findingSite, etc.)
+- **`lookup_prevalence`** — look up disease prevalence (per 100K) for SNOMED IRIs. Use for Bayesian prior estimation after LLM generates candidate diagnoses.
+- **`diagnose`** — Bayesian differential via pre-built Bayes network (requires `--bayes` flag, optional/deprecated in favor of LLM pipeline)
+- **`get_labels`** — raw fuzzy inferred labels (SNOMED IS-A hierarchy, not diagnoses)
+- **`reset_patient`** — reset ABox for next encounter

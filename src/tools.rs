@@ -1,3 +1,5 @@
+use dealer_bayes::EvidenceSet;
+use dealer_core::degree::Degree;
 use serde_json::{json, Value};
 
 use crate::state::DealerState;
@@ -97,7 +99,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "diagnose",
-            "description": "Intersection-based differential diagnosis. For each asserted finding, queries UMLS disease associations, then ranks diseases by how many findings link to them (hit_count) and the sum of finding degrees (score). A disease matching 4/5 findings ranks above one matching 1/5. Returns ranked diseases with labels, hit counts, scores, and which findings provided the evidence.",
+            "description": "Bayesian differential diagnosis. Takes positive findings (IRI + degree) and optionally ruled-out findings. Returns posterior probabilities for diseases via variable elimination over a pre-built SNOMED Bayes network. Use this as the primary diagnostic tool after add_findings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -111,11 +113,20 @@ pub fn tool_definitions() -> Value {
                             },
                             "required": ["iri", "degree"]
                         },
-                        "description": "The findings to diagnose from (same as what was passed to add_findings)"
+                        "description": "Positive findings with fuzzy degrees"
+                    },
+                    "ruled_out": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "IRIs of findings explicitly assessed as absent"
                     },
                     "max_results": {
                         "type": "integer",
                         "description": "Max diseases to return (default: 30)"
+                    },
+                    "include_voi": {
+                        "type": "boolean",
+                        "description": "Include value-of-information analysis: which unobserved findings would most reduce diagnostic uncertainty (default: false)"
                     }
                 },
                 "required": ["findings"]
@@ -137,6 +148,21 @@ pub fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["patient_id"]
+            }
+        },
+        {
+            "name": "lookup_prevalence",
+            "description": "Look up disease prevalence (per 100K population) for SNOMED concept IRIs. Use this after generating candidate diagnoses to compute Bayesian posteriors: posterior ∝ likelihood × prevalence. Returns prevalence data and a normalized prior probability for each IRI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "iris": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "SNOMED concept IRIs to look up prevalence for"
+                    }
+                },
+                "required": ["iris"]
             }
         },
         {
@@ -163,6 +189,7 @@ pub fn call_tool(
         "add_role" => tool_add_role(args, state),
         "diagnose" => tool_diagnose(args, state),
         "get_labels" => tool_get_labels(args, state),
+        "lookup_prevalence" => tool_lookup_prevalence(args, state),
         "reset_patient" => tool_reset_patient(state),
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -297,6 +324,11 @@ fn tool_add_role(args: &Value, state: &mut DealerState) -> Result<Value, String>
 }
 
 fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
+    let bayes = state
+        .bayes
+        .as_ref()
+        .ok_or("Bayes network not loaded (server started without --bayes)")?;
+
     let findings_arr = args
         .get("findings")
         .and_then(|v| v.as_array())
@@ -305,68 +337,97 @@ fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
         .get("max_results")
         .and_then(|v| v.as_u64())
         .unwrap_or(30) as usize;
+    let include_voi = args
+        .get("include_voi")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
-    let findings: Vec<(String, f64)> = findings_arr
-        .iter()
-        .filter_map(|f| {
-            let iri = f.get("iri")?.as_str()?.to_string();
-            let degree = f.get("degree")?.as_f64()?;
-            Some((iri, degree))
-        })
-        .collect();
+    // Build EvidenceSet from findings
+    let mut evidence = EvidenceSet::empty();
+    for f in findings_arr {
+        let iri = f.get("iri").and_then(|v| v.as_str()).unwrap_or("");
+        let degree = f.get("degree").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if let Some(&cid) = state.concept_map.get(iri) {
+            evidence.positive.insert(cid, Degree::new(degree));
+        }
+    }
 
-    let results = state.differential(&findings);
-    let total = results.len();
-
-    let diagnoses: Vec<Value> = results
-        .into_iter()
-        .take(max_results)
-        .map(|entry| {
-            let evidence: Vec<Value> = entry.evidence
-                .iter()
-                .map(|(role_iri, finding_iri)| {
-                    let role_name = role_iri
-                        .rsplit_once('#')
-                        .map(|(_, f)| f)
-                        .unwrap_or(role_iri);
-                    let finding_label = state.label_for(finding_iri);
-                    let mut v = json!({
-                        "relationship": role_name,
-                        "finding_iri": finding_iri,
-                    });
-                    if let Some(l) = finding_label {
-                        v["finding"] = json!(l);
-                    }
-                    v
-                })
-                .collect();
-            // Deduplicate descendant diseases
-            let mut seen_diseases = std::collections::HashSet::new();
-            let diseases: Vec<Value> = entry.descendant_diseases.iter()
-                .filter(|(iri, _)| seen_diseases.insert(iri.clone()))
-                .map(|(iri, label)| json!({ "iri": iri, "label": label }))
-                .collect();
-
-            let mut v = json!({
-                "iri": entry.iri,
-                "hit_count": entry.hit_count,
-                "score": entry.score,
-                "evidence": evidence,
-                "via_diseases": diseases,
-            });
-            if let Some(ref l) = entry.label {
-                v["label"] = json!(l);
+    // Rule out explicitly absent findings
+    if let Some(ruled_out) = args.get("ruled_out").and_then(|v| v.as_array()) {
+        for item in ruled_out {
+            if let Some(iri) = item.as_str() {
+                if let Some(&cid) = state.concept_map.get(iri) {
+                    evidence.rule_out(cid);
+                }
             }
-            v
-        })
-        .collect();
+        }
+    }
 
-    let num_findings = findings.len();
-    Ok(json!({
-        "diagnoses": diagnoses,
-        "total_candidates": total,
-        "num_findings": num_findings,
-    }))
+    if include_voi {
+        let result = bayes.differential_with_voi(&evidence);
+
+        let diagnoses: Vec<Value> = result
+            .posteriors
+            .iter()
+            .take(max_results)
+            .filter_map(|&(cid, posterior)| {
+                let iri = state.resolve_iri(cid)?;
+                let mut v = json!({
+                    "iri": iri,
+                    "posterior": (posterior * 10000.0).round() / 10000.0,
+                });
+                if let Some(label) = state.label_for(iri) {
+                    v["label"] = json!(label);
+                }
+                Some(v)
+            })
+            .collect();
+
+        let next_tests: Vec<Value> = result
+            .voi
+            .iter()
+            .take(10)
+            .filter_map(|&(cid, info_gain)| {
+                let iri = state.resolve_iri(cid)?;
+                let mut v = json!({
+                    "iri": iri,
+                    "information_gain": (info_gain * 10000.0).round() / 10000.0,
+                });
+                if let Some(label) = state.label_for(iri) {
+                    v["label"] = json!(label);
+                }
+                Some(v)
+            })
+            .collect();
+
+        Ok(json!({
+            "diagnoses": diagnoses,
+            "entropy": (result.entropy * 1000.0).round() / 1000.0,
+            "next_best_tests": next_tests,
+        }))
+    } else {
+        let posteriors = bayes.differential(&evidence);
+
+        let diagnoses: Vec<Value> = posteriors
+            .iter()
+            .take(max_results)
+            .filter_map(|&(cid, posterior)| {
+                let iri = state.resolve_iri(cid)?;
+                let mut v = json!({
+                    "iri": iri,
+                    "posterior": (posterior * 10000.0).round() / 10000.0,
+                });
+                if let Some(label) = state.label_for(iri) {
+                    v["label"] = json!(label);
+                }
+                Some(v)
+            })
+            .collect();
+
+        Ok(json!({
+            "diagnoses": diagnoses,
+        }))
+    }
 }
 
 fn tool_get_labels(args: &Value, state: &DealerState) -> Result<Value, String> {
@@ -392,6 +453,43 @@ fn tool_get_labels(args: &Value, state: &DealerState) -> Result<Value, String> {
     Ok(json!({
         "labels": filtered,
         "count": filtered.len(),
+    }))
+}
+
+fn tool_lookup_prevalence(args: &Value, state: &DealerState) -> Result<Value, String> {
+    if state.prevalence_map.is_empty() {
+        return Err("prevalence data not loaded (server started without --prevalence)".into());
+    }
+
+    let iris = args
+        .get("iris")
+        .and_then(|v| v.as_array())
+        .ok_or("missing 'iris' array")?;
+
+    let mut prevalences = Vec::new();
+    let mut not_found = Vec::new();
+
+    for iri_val in iris {
+        let iri = iri_val.as_str().ok_or("iris must be strings")?;
+        if let Some(&per_100k) = state.prevalence_map.get(iri) {
+            let prior = (per_100k / 100_000.0).clamp(1e-7, 0.5);
+            let mut v = json!({
+                "iri": iri,
+                "prevalence_per_100k": per_100k,
+                "prior": (prior * 1_000_000.0).round() / 1_000_000.0,
+            });
+            if let Some(label) = state.label_for(iri) {
+                v["label"] = json!(label);
+            }
+            prevalences.push(v);
+        } else {
+            not_found.push(json!(iri));
+        }
+    }
+
+    Ok(json!({
+        "prevalences": prevalences,
+        "not_found": not_found,
     }))
 }
 

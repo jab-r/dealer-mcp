@@ -34,17 +34,21 @@ struct Args {
     #[arg(long, default_value = "0.80")]
     threshold: f32,
 
-    /// Path to Bayes config JSON (optional).
-    #[arg(long)]
-    bayes_config: Option<String>,
-
-    /// Path to a pre-built Bayes network snapshot (.bayes.bin).
-    #[arg(long)]
-    bayes_snapshot: Option<String>,
-
     /// Path to concept_labels.tsv (IRI\tlabel) for human-readable names.
     #[arg(long)]
     labels: Option<String>,
+
+    /// Path to prevalence.tsv (IRI\tprevalence_per_100k\tlabel) for disease priors.
+    #[arg(long)]
+    prevalence: Option<String>,
+
+    /// Path to a pre-built Bayes network snapshot (.bin).
+    #[arg(long)]
+    bayes: Option<String>,
+
+    /// Path to Bayes config JSON (degree bridge settings).
+    #[arg(long)]
+    bayes_config: Option<String>,
 }
 
 fn main() {
@@ -62,9 +66,10 @@ fn main() {
         args.index.as_deref(),
         args.dimension,
         args.threshold,
-        args.bayes_snapshot.as_deref(),
-        args.bayes_config.as_deref(),
         args.labels.as_deref(),
+        args.prevalence.as_deref(),
+        args.bayes.as_deref(),
+        args.bayes_config.as_deref(),
     )
     .expect("failed to initialize DEALER state");
     info!("DEALER ready");
