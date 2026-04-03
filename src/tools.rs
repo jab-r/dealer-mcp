@@ -2,12 +2,12 @@ use dealer_bayes::EvidenceSet;
 use dealer_core::degree::Degree;
 use serde_json::{json, Value};
 
-use crate::state::DealerState;
+use crate::state::DealerSession;
 
 /// Build a JSON object for a concept IRI, including label if available.
-fn concept_json(state: &DealerState, iri: &str, degree: f64) -> Value {
+fn concept_json(session: &DealerSession, iri: &str, degree: f64) -> Value {
     let mut v = json!({ "iri": iri, "degree": degree });
-    if let Some(label) = state.label_for(iri) {
+    if let Some(label) = session.label_for(iri) {
         v["label"] = json!(label);
     }
     v
@@ -202,26 +202,27 @@ pub fn tool_definitions() -> Value {
 pub fn call_tool(
     name: &str,
     args: &Value,
-    state: &mut DealerState,
+    session: &mut DealerSession,
 ) -> Result<Value, String> {
     match name {
-        "link_terms" => tool_link_terms(args, state),
-        "add_findings" => tool_add_findings(args, state),
-        "add_relationship" => tool_add_relationship(args, state),
-        "add_role" => tool_add_role(args, state),
-        "diagnose" => tool_diagnose(args, state),
-        "get_labels" => tool_get_labels(args, state),
-        "lookup_prevalence" => tool_lookup_prevalence(args, state),
+        "link_terms" => tool_link_terms(args, session),
+        "add_findings" => tool_add_findings(args, session),
+        "add_relationship" => tool_add_relationship(args, session),
+        "add_role" => tool_add_role(args, session),
+        "diagnose" => tool_diagnose(args, session),
+        "get_labels" => tool_get_labels(args, session),
+        "lookup_prevalence" => tool_lookup_prevalence(args, session),
         "pubmed_search" => tool_pubmed_search(args),
-        "reset_patient" => tool_reset_patient(state),
+        "reset_patient" => tool_reset_patient(session),
         _ => Err(format!("unknown tool: {name}")),
     }
 }
 
 // ────────────────────────────── tool implementations ──────────────────────────
 
-fn tool_link_terms(args: &Value, state: &mut DealerState) -> Result<Value, String> {
-    let linker = state
+fn tool_link_terms(args: &Value, session: &mut DealerSession) -> Result<Value, String> {
+    let linker = session
+        .shared
         .linker
         .as_ref()
         .ok_or("concept linker not loaded (server started without --model/--tokenizer/--index)")?;
@@ -272,7 +273,7 @@ fn tool_link_terms(args: &Value, state: &mut DealerState) -> Result<Value, Strin
     }))
 }
 
-fn tool_add_findings(args: &Value, state: &mut DealerState) -> Result<Value, String> {
+fn tool_add_findings(args: &Value, session: &mut DealerSession) -> Result<Value, String> {
     let patient_id = args
         .get("patient_id")
         .and_then(|v| v.as_str())
@@ -290,7 +291,7 @@ fn tool_add_findings(args: &Value, state: &mut DealerState) -> Result<Value, Str
         let iri = f.get("iri").and_then(|v| v.as_str()).unwrap_or("");
         let degree = f.get("degree").and_then(|v| v.as_f64()).unwrap_or(1.0);
 
-        match state.add_class_assertion(iri, patient_id, degree) {
+        match session.add_class_assertion(iri, patient_id, degree) {
             Ok(()) => added += 1,
             Err(e) => errors.push(json!({ "iri": iri, "error": e })),
         }
@@ -302,7 +303,7 @@ fn tool_add_findings(args: &Value, state: &mut DealerState) -> Result<Value, Str
     }))
 }
 
-fn tool_add_relationship(args: &Value, state: &mut DealerState) -> Result<Value, String> {
+fn tool_add_relationship(args: &Value, session: &mut DealerSession) -> Result<Value, String> {
     let property_iri = args
         .get("property_iri")
         .and_then(|v| v.as_str())
@@ -320,11 +321,11 @@ fn tool_add_relationship(args: &Value, state: &mut DealerState) -> Result<Value,
         .and_then(|v| v.as_f64())
         .unwrap_or(1.0);
 
-    state.add_property_assertion(property_iri, source_id, target_id, degree)?;
+    session.add_property_assertion(property_iri, source_id, target_id, degree)?;
     Ok(json!({ "ok": true }))
 }
 
-fn tool_add_role(args: &Value, state: &mut DealerState) -> Result<Value, String> {
+fn tool_add_role(args: &Value, session: &mut DealerSession) -> Result<Value, String> {
     let patient_id = args
         .get("patient_id")
         .and_then(|v| v.as_str())
@@ -342,12 +343,13 @@ fn tool_add_role(args: &Value, state: &mut DealerState) -> Result<Value, String>
         .and_then(|v| v.as_f64())
         .unwrap_or(1.0);
 
-    state.add_concept_role(patient_id, role_iri, concept_iri, degree)?;
+    session.add_concept_role(patient_id, role_iri, concept_iri, degree)?;
     Ok(json!({ "ok": true }))
 }
 
-fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
-    let bayes = state
+fn tool_diagnose(args: &Value, session: &DealerSession) -> Result<Value, String> {
+    let bayes = session
+        .shared
         .bayes
         .as_ref()
         .ok_or("Bayes network not loaded (server started without --bayes)")?;
@@ -370,7 +372,7 @@ fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
     for f in findings_arr {
         let iri = f.get("iri").and_then(|v| v.as_str()).unwrap_or("");
         let degree = f.get("degree").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        if let Some(&cid) = state.concept_map.get(iri) {
+        if let Some(&cid) = session.shared.concept_map.get(iri) {
             evidence.positive.insert(cid, Degree::new(degree));
         }
     }
@@ -379,7 +381,7 @@ fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
     if let Some(ruled_out) = args.get("ruled_out").and_then(|v| v.as_array()) {
         for item in ruled_out {
             if let Some(iri) = item.as_str() {
-                if let Some(&cid) = state.concept_map.get(iri) {
+                if let Some(&cid) = session.shared.concept_map.get(iri) {
                     evidence.rule_out(cid);
                 }
             }
@@ -394,12 +396,12 @@ fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
             .iter()
             .take(max_results)
             .filter_map(|&(cid, posterior)| {
-                let iri = state.resolve_iri(cid)?;
+                let iri = session.resolve_iri(cid)?;
                 let mut v = json!({
                     "iri": iri,
                     "posterior": (posterior * 10000.0).round() / 10000.0,
                 });
-                if let Some(label) = state.label_for(iri) {
+                if let Some(label) = session.label_for(iri) {
                     v["label"] = json!(label);
                 }
                 Some(v)
@@ -411,12 +413,12 @@ fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
             .iter()
             .take(10)
             .filter_map(|&(cid, info_gain)| {
-                let iri = state.resolve_iri(cid)?;
+                let iri = session.resolve_iri(cid)?;
                 let mut v = json!({
                     "iri": iri,
                     "information_gain": (info_gain * 10000.0).round() / 10000.0,
                 });
-                if let Some(label) = state.label_for(iri) {
+                if let Some(label) = session.label_for(iri) {
                     v["label"] = json!(label);
                 }
                 Some(v)
@@ -435,12 +437,12 @@ fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
             .iter()
             .take(max_results)
             .filter_map(|&(cid, posterior)| {
-                let iri = state.resolve_iri(cid)?;
+                let iri = session.resolve_iri(cid)?;
                 let mut v = json!({
                     "iri": iri,
                     "posterior": (posterior * 10000.0).round() / 10000.0,
                 });
-                if let Some(label) = state.label_for(iri) {
+                if let Some(label) = session.label_for(iri) {
                     v["label"] = json!(label);
                 }
                 Some(v)
@@ -453,7 +455,7 @@ fn tool_diagnose(args: &Value, state: &DealerState) -> Result<Value, String> {
     }
 }
 
-fn tool_get_labels(args: &Value, state: &DealerState) -> Result<Value, String> {
+fn tool_get_labels(args: &Value, session: &DealerSession) -> Result<Value, String> {
     let patient_id = args
         .get("patient_id")
         .and_then(|v| v.as_str())
@@ -463,14 +465,14 @@ fn tool_get_labels(args: &Value, state: &DealerState) -> Result<Value, String> {
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
 
-    let labels = state
+    let labels = session
         .individual_labels(patient_id)
         .ok_or("individual not found or has no labels")?;
 
     let filtered: Vec<Value> = labels
         .into_iter()
         .filter(|(_, deg)| *deg >= min_degree)
-        .map(|(iri, deg)| concept_json(state, &iri, deg))
+        .map(|(iri, deg)| concept_json(session, &iri, deg))
         .collect();
 
     Ok(json!({
@@ -479,8 +481,8 @@ fn tool_get_labels(args: &Value, state: &DealerState) -> Result<Value, String> {
     }))
 }
 
-fn tool_lookup_prevalence(args: &Value, state: &DealerState) -> Result<Value, String> {
-    if state.prevalence_map.is_empty() {
+fn tool_lookup_prevalence(args: &Value, session: &DealerSession) -> Result<Value, String> {
+    if session.shared.prevalence_map.is_empty() {
         return Err("prevalence data not loaded (server started without --prevalence)".into());
     }
 
@@ -494,14 +496,14 @@ fn tool_lookup_prevalence(args: &Value, state: &DealerState) -> Result<Value, St
 
     for iri_val in iris {
         let iri = iri_val.as_str().ok_or("iris must be strings")?;
-        if let Some(&per_100k) = state.prevalence_map.get(iri) {
+        if let Some(&per_100k) = session.shared.prevalence_map.get(iri) {
             let prior = (per_100k / 100_000.0).clamp(1e-7, 0.5);
             let mut v = json!({
                 "iri": iri,
                 "prevalence_per_100k": per_100k,
                 "prior": (prior * 1_000_000.0).round() / 1_000_000.0,
             });
-            if let Some(label) = state.label_for(iri) {
+            if let Some(label) = session.label_for(iri) {
                 v["label"] = json!(label);
             }
             prevalences.push(v);
@@ -557,7 +559,7 @@ fn tool_pubmed_search(args: &Value) -> Result<Value, String> {
     Ok(json!({ "results": results }))
 }
 
-fn tool_reset_patient(state: &mut DealerState) -> Result<Value, String> {
-    state.reset_patient()?;
+fn tool_reset_patient(session: &mut DealerSession) -> Result<Value, String> {
+    session.reset_patient()?;
     Ok(json!({ "ok": true }))
 }

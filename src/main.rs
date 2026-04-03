@@ -2,7 +2,11 @@ mod mcp;
 mod state;
 mod tools;
 
+#[cfg(feature = "http")]
+mod http;
+
 use std::io::{self, BufRead, Write};
+use std::sync::Arc;
 
 use clap::Parser;
 use tracing::info;
@@ -49,6 +53,14 @@ struct Args {
     /// Path to Bayes config JSON (degree bridge settings).
     #[arg(long)]
     bayes_config: Option<String>,
+
+    /// Server mode: stdio or http.
+    #[arg(long, default_value = "stdio")]
+    mode: String,
+
+    /// HTTP listen port (http mode only).
+    #[arg(long, default_value = "3000")]
+    port: u16,
 }
 
 fn main() {
@@ -59,22 +71,48 @@ fn main() {
     let args = Args::parse();
 
     info!("loading TBox snapshot: {}", args.tbox);
-    let mut state = state::DealerState::load(
-        &args.tbox,
-        args.model.as_deref(),
-        args.tokenizer.as_deref(),
-        args.index.as_deref(),
-        args.dimension,
-        args.threshold,
-        args.labels.as_deref(),
-        args.prevalence.as_deref(),
-        args.bayes.as_deref(),
-        args.bayes_config.as_deref(),
-    )
-    .expect("failed to initialize DEALER state");
+    let shared = Arc::new(
+        state::SharedState::load(
+            &args.tbox,
+            args.model.as_deref(),
+            args.tokenizer.as_deref(),
+            args.index.as_deref(),
+            args.dimension,
+            args.threshold,
+            args.labels.as_deref(),
+            args.prevalence.as_deref(),
+            args.bayes.as_deref(),
+            args.bayes_config.as_deref(),
+        )
+        .expect("failed to initialize DEALER state"),
+    );
     info!("DEALER ready");
 
-    // MCP stdio loop: read JSON-RPC from stdin, write responses to stdout.
+    match args.mode.as_str() {
+        "stdio" => run_stdio(shared),
+        "http" => {
+            #[cfg(feature = "http")]
+            {
+                let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+                rt.block_on(http::run_http(shared, args.port));
+            }
+            #[cfg(not(feature = "http"))]
+            {
+                eprintln!("error: HTTP mode requires building with --features http");
+                std::process::exit(1);
+            }
+        }
+        other => {
+            eprintln!("error: unknown mode '{other}', expected 'stdio' or 'http'");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// MCP stdio loop: read JSON-RPC from stdin, write responses to stdout.
+fn run_stdio(shared: Arc<state::SharedState>) {
+    let mut session = state::DealerSession::new(shared);
+
     let stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
 
@@ -97,7 +135,7 @@ fn main() {
             }
         };
 
-        let response = mcp::handle_request(&request, &mut state);
+        let response = mcp::handle_request(&request, &mut session);
         let _ = writeln!(stdout, "{}", serde_json::to_string(&response).unwrap());
         let _ = stdout.flush();
     }

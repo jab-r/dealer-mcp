@@ -1,10 +1,10 @@
 use serde_json::{json, Value};
 
-use crate::state::DealerState;
+use crate::state::DealerSession;
 use crate::tools;
 
 /// Handle a JSON-RPC 2.0 request and return a response.
-pub fn handle_request(request: &Value, state: &mut DealerState) -> Value {
+pub fn handle_request(request: &Value, session: &mut DealerSession) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let method = request
         .get("method")
@@ -15,7 +15,7 @@ pub fn handle_request(request: &Value, state: &mut DealerState) -> Value {
         "initialize" => initialize_response(id, request),
         "notifications/initialized" => Value::Null,
         "tools/list" => tools_list_response(id),
-        "tools/call" => tools_call_response(id, request, state),
+        "tools/call" => tools_call_response(id, request, session),
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         _ => error_response(id, -32601, &format!("unknown method: {method}")),
     }
@@ -61,7 +61,7 @@ fn tools_list_response(id: Value) -> Value {
     })
 }
 
-fn tools_call_response(id: Value, request: &Value, state: &mut DealerState) -> Value {
+fn tools_call_response(id: Value, request: &Value, session: &mut DealerSession) -> Value {
     let tool_name = request
         .pointer("/params/name")
         .and_then(|v| v.as_str())
@@ -71,7 +71,7 @@ fn tools_call_response(id: Value, request: &Value, state: &mut DealerState) -> V
         .cloned()
         .unwrap_or(json!({}));
 
-    let result = tools::call_tool(tool_name, &arguments, state);
+    let result = tools::call_tool(tool_name, &arguments, session);
 
     match result {
         Ok(content) => json!({
