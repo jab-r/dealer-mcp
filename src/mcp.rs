@@ -46,10 +46,58 @@ fn initialize_response(id: Value, request: &Value) -> Value {
             "serverInfo": {
                 "name": "dealer-mcp",
                 "version": env!("CARGO_PKG_VERSION")
-            }
+            },
+            "instructions": DIAGNOSTIC_INSTRUCTIONS
         }
     })
 }
+
+/// Workflow instructions sent to LLM clients via the MCP initialize response.
+/// Guides the LLM through the Bayesian diagnostic pipeline step by step.
+const DIAGNOSTIC_INSTRUCTIONS: &str = "\
+DEALER Clinical Diagnostic Workflow
+
+You are connected to DEALER, a clinical reasoning engine that grounds findings in \
+SNOMED CT and provides prevalence data for Bayesian diagnosis. Follow this workflow \
+for each patient encounter:
+
+1. reset_patient — Clear the reasoner before each new encounter.
+
+2. link_terms — Extract clinical findings from the patient description (symptoms, \
+   signs, demographics, medications) and map them to SNOMED IRIs. Include age, sex, \
+   and relevant medications as separate terms.
+
+3. add_findings — Assert each linked finding (IRI + degree 0.0-1.0) into the reasoner. \
+   Use degree=1.0 for clearly present findings, lower values for uncertain ones.
+
+4. Generate candidate diagnoses — Using your medical knowledge and the linked findings, \
+   propose 5-10 candidate diagnoses with a likelihood estimate (0.0-1.0) for each. \
+   The likelihood represents P(findings | disease): how well the full symptom pattern \
+   fits each disease.
+
+5. link_terms — Ground each candidate diagnosis name to a SNOMED IRI.
+
+6. lookup_prevalence — Get prevalence (per 100K) for each candidate diagnosis IRI. \
+   The returned 'prior' field is the base-rate probability.
+
+7. Compute ranked differential — For each candidate, calculate: \
+   posterior ∝ likelihood × prior. Normalize so posteriors sum to 1. \
+   Present a ranked table with columns: Diagnosis, Likelihood, Prior, Posterior.
+
+8. pubmed_search — Generate PubMed evidence URLs for the top finding↔diagnosis \
+   associations so the clinician can review the literature.
+
+Important notes:
+- The LLM provides the medical knowledge (which findings suggest which diagnoses). \
+  SNOMED provides structural classification; prevalence data provides Bayesian priors.
+- Always call lookup_prevalence and compute explicit posteriors — do not skip the \
+  Bayesian step or rely on qualitative reasoning alone.
+- When new findings are reported, call link_terms + add_findings for them, regenerate \
+  candidates with updated likelihoods, re-lookup prevalence, and recompute posteriors.
+- The 'diagnose' tool uses a pre-built Bayes network (requires --bayes flag) and is \
+  an alternative to the LLM-driven pipeline above. If it returns an error, use the \
+  LLM pipeline (steps 4-7).
+";
 
 fn tools_list_response(id: Value) -> Value {
     json!({
