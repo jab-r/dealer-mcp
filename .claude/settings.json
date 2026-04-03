@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "dealer": {
+      "command": "/Users/jon/Documents/GitHub/dealer-mcp/target/release/dealer-mcp",
+      "args": [
+        "--tbox", "/Users/jon/Documents/GitHub/dealer/snomed_umls_tbox.bin",
+        "--model", "/Users/jon/Documents/GitHub/dealer/sapbert/onnx/model_quantized.onnx",
+        "--tokenizer", "/Users/jon/Documents/GitHub/dealer/sapbert/tokenizer.json",
+        "--index", "/Users/jon/Documents/GitHub/dealer/snomed_index/",
+        "--prevalence", "/Users/jon/Documents/GitHub/dealer/prevalence.tsv",
+        "--dimension", "768"
+      ]
+    }
+  }
+}
