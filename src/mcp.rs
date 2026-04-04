@@ -87,11 +87,22 @@ for each patient encounter:
 8. pubmed_search — Generate PubMed evidence URLs for the top finding↔diagnosis \
    associations so the clinician can review the literature.
 
-8.5. If guidelines are available, call retrieve_guidelines with the top 5-10 \
-     posterior IRIs and a clinical summary. Use the returned guideline passages \
-     to inform treatment recommendations. Cite specific sections and \
-     recommendation classes (e.g., \"Per AHA 2022, Class I-A: ...\"). \
-     Distinguish published guidelines from institutional protocols ([INSTITUTION] prefix).
+9. retrieve_guidelines — Pass the top 5-10 diagnosis IRIs (from step 7) with their \
+   posterior probabilities, plus a clinical_context string summarizing the patient \
+   (e.g., \"68F, dyspnea, BNP 1200, EF 25%, top Dx: HFrEF 0.92, HHD 0.06\"). \
+   The tool returns ranked guideline chunks, each with: text, source, section, \
+   recommendation_class (I/IIa/IIb/III), evidence_level (A/B-R/B-NR/C-LD/C-EO), \
+   and score. If guidelines are not loaded the tool returns an error — skip this \
+   step and proceed to step 10.
+
+10. Present the ranked differential with:
+   - The diagnosis table from step 7 (Diagnosis, Likelihood, Prior, Posterior).
+   - PubMed evidence links from step 8.
+   - Treatment recommendations from step 9 guideline passages. Cite specific \
+     sources and sections with recommendation class and evidence level \
+     (e.g., \"Per AHA/ACC 2022 §7.3.1, Class I, LOE A: ...\"). \
+     Distinguish published guidelines from institutional protocols \
+     ([INSTITUTION] prefix in source). Prioritize Class I recommendations.
 
 Important notes:
 - The LLM provides the medical knowledge (which findings suggest which diagnoses). \
