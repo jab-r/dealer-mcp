@@ -7,7 +7,11 @@
         "--model", "/Users/jon/Documents/GitHub/dealer/sapbert/onnx/model_quantized.onnx",
         "--tokenizer", "/Users/jon/Documents/GitHub/dealer/sapbert/tokenizer.json",
         "--index", "/Users/jon/Documents/GitHub/dealer/snomed_index/",
+        "--labels", "/Users/jon/Documents/GitHub/dealer/concept_labels.tsv",
         "--prevalence", "/Users/jon/Documents/GitHub/dealer/prevalence.tsv",
+        "--guideline-index", "/Users/jon/Documents/GitHub/dealer/guideline_index/",
+        "--guideline-model", "/Users/jon/Documents/GitHub/dealer/biolord/model_quantized.onnx",
+        "--guideline-tokenizer", "/Users/jon/Documents/GitHub/dealer/biolord/tokenizer.json",
         "--dimension", "768"
       ]
     }

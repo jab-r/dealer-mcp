@@ -21,6 +21,24 @@ pub fn handle_request(request: &Value, session: &mut DealerSession) -> Value {
     }
 }
 
+/// Handle protocol messages that don't require a loaded session.
+/// Used while the background loader is still running.
+pub fn handle_request_no_session(request: &Value) -> Value {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let method = request
+        .get("method")
+        .and_then(|m| m.as_str())
+        .unwrap_or("");
+
+    match method {
+        "initialize" => initialize_response(id, request),
+        "notifications/initialized" => Value::Null,
+        "tools/list" => tools_list_response(id),
+        "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        _ => error_response(id, -32601, &format!("unknown method: {method}")),
+    }
+}
+
 pub fn error_response(id: Value, code: i64, message: &str) -> Value {
     json!({
         "jsonrpc": "2.0",

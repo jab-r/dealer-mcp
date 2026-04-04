@@ -10,6 +10,79 @@ use dealer_reasoner::Reasoner;
 use rustc_hash::FxHashMap;
 use tracing::info;
 
+/// Loads SharedState on a background thread so the MCP stdio loop can start
+/// immediately and respond to `initialize` / `ping` without waiting for the
+/// ~10 s TBox deserialization.
+pub struct DeferredLoader {
+    handle: std::sync::Mutex<Option<std::thread::JoinHandle<Result<Arc<SharedState>, String>>>>,
+    result: std::sync::OnceLock<Result<Arc<SharedState>, String>>,
+}
+
+impl DeferredLoader {
+    /// Spawn the background loader thread.
+    pub fn start(
+        tbox: String,
+        model: Option<String>,
+        tokenizer: Option<String>,
+        index: Option<String>,
+        dimension: usize,
+        threshold: f32,
+        labels: Option<String>,
+        prevalence: Option<String>,
+        bayes: Option<String>,
+        bayes_config: Option<String>,
+        guideline_index: Option<String>,
+        guideline_model: Option<String>,
+        guideline_tokenizer: Option<String>,
+    ) -> Arc<Self> {
+        let loader = Arc::new(Self {
+            handle: std::sync::Mutex::new(None),
+            result: std::sync::OnceLock::new(),
+        });
+
+        let join = std::thread::spawn(move || {
+            info!("loading TBox snapshot: {}", tbox);
+            let shared = SharedState::load(
+                &tbox,
+                model.as_deref(),
+                tokenizer.as_deref(),
+                index.as_deref(),
+                dimension,
+                threshold,
+                labels.as_deref(),
+                prevalence.as_deref(),
+                bayes.as_deref(),
+                bayes_config.as_deref(),
+                guideline_index.as_deref(),
+                guideline_model.as_deref(),
+                guideline_tokenizer.as_deref(),
+            )?;
+            info!("DEALER ready");
+            Ok(Arc::new(shared))
+        });
+
+        *loader.handle.lock().unwrap() = Some(join);
+        loader
+    }
+
+    /// Block until loading completes and return the shared state (or error).
+    /// Safe to call multiple times — the result is cached.
+    pub fn wait(&self) -> Result<Arc<SharedState>, String> {
+        self.result
+            .get_or_init(|| {
+                if let Some(handle) = self.handle.lock().unwrap().take() {
+                    match handle.join() {
+                        Ok(r) => r,
+                        Err(_) => Err("loader thread panicked".to_string()),
+                    }
+                } else {
+                    Err("loader already consumed".to_string())
+                }
+            })
+            .clone()
+    }
+}
+
 /// Immutable state shared across all sessions (Arc-wrapped).
 pub struct SharedState {
     pub template_reasoner: Reasoner<Box<dyn TNorm>>,
