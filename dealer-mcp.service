@@ -1,0 +1,23 @@
+[Unit]
+Description=DEALER MCP Server (Cloudflare Tunnel backend)
+After=network.target
+
+[Service]
+Type=simple
+User=jon
+ExecStart=/home/jon/code/dealer-mcp/target/release/dealer-mcp \
+    --tbox /home/jon/code/dealer/snomed_umls_tbox.bin \
+    --model /home/jon/code/dealer/sapbert/onnx/model_quantized.onnx \
+    --tokenizer /home/jon/code/dealer/sapbert/tokenizer.json \
+    --index /home/jon/code/dealer/snomed_index/ \
+    --labels /home/jon/code/dealer/concept_labels.tsv \
+    --prevalence /home/jon/code/dealer/prevalence.tsv \
+    --dimension 768 \
+    --mode http \
+    --api-key 452d6bb80ac5729fdff43b75ce3493f3385b9f5ca05f3b5a8042ced9efc033a7
+Restart=always
+RestartSec=5
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target

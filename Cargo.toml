@@ -36,10 +36,14 @@ tokio = { version = "1", features = ["full"], optional = true }
 axum = { version = "0.8", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 tower-http = { version = "0.6", features = ["cors"], optional = true }
+axum-server = { version = "0.7", features = ["tls-rustls"], optional = true }
+rcgen = { version = "0.13", optional = true }
+rustls = { version = "0.23", optional = true }
+rustls-pki-types = { version = "1", optional = true }
 
 [features]
 default = []
-http = ["dep:tokio", "dep:axum", "dep:uuid", "dep:tower-http"]
+http = ["dep:tokio", "dep:axum", "dep:uuid", "dep:tower-http", "dep:axum-server", "dep:rcgen", "dep:rustls", "dep:rustls-pki-types"]
 
 [profile.release]
 lto = "fat"

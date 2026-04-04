@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "dealer": {
+      "url": "https://dealer.loxation.com/mcp",
+      "headers": {
+        "Authorization": "Bearer 452d6bb80ac5729fdff43b75ce3493f3385b9f5ca05f3b5a8042ced9efc033a7"
+      }
+    }
+  }
+}

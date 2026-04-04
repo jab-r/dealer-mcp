@@ -10,6 +10,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use axum_server::tls_rustls::RustlsConfig;
 use serde_json::{json, Value};
 use tokio::sync::Mutex as TokioMutex;
 use tower_http::cors::CorsLayer;
@@ -23,12 +24,17 @@ type SessionMap = HashMap<String, Arc<std::sync::Mutex<DealerSession>>>;
 struct AppState {
     shared: Arc<SharedState>,
     sessions: TokioMutex<SessionMap>,
+    api_key: Option<String>,
 }
 
-pub async fn run_http(shared: Arc<SharedState>, port: u16) {
+pub async fn run_http(shared: Arc<SharedState>, port: u16, api_key: Option<String>) {
+    if api_key.is_some() {
+        info!("API key authentication enabled");
+    }
     let app_state = Arc::new(AppState {
         shared,
         sessions: TokioMutex::new(HashMap::new()),
+        api_key,
     });
 
     // Spawn session reaper (drops sessions idle > 30 min)
@@ -62,11 +68,53 @@ pub async fn run_http(shared: Arc<SharedState>, port: u16) {
         .with_state(app_state);
 
     let addr = format!("127.0.0.1:{port}");
-    info!("MCP HTTP server listening on {addr}");
-    let listener = tokio::net::TcpListener::bind(&addr)
+
+    // Generate self-signed TLS cert for Cloudflare Tunnel origin
+    let cert = rcgen::generate_simple_self_signed(vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+    ])
+    .expect("failed to generate self-signed cert");
+    let cert_pem = cert.cert.pem();
+    let key_pem = cert.key_pair.serialize_pem();
+    let tls_config = RustlsConfig::from_pem(cert_pem.into(), key_pem.into())
         .await
-        .expect("failed to bind");
-    axum::serve(listener, app).await.expect("server error");
+        .expect("failed to configure TLS");
+
+    info!("MCP HTTPS server listening on {addr}");
+    let addr: std::net::SocketAddr = addr.parse().unwrap();
+    axum_server::bind_rustls(addr, tls_config)
+        .serve(app.into_make_service())
+        .await
+        .expect("server error");
+}
+
+fn check_auth(app: &AppState, headers: &HeaderMap) -> Option<Response> {
+    let api_key = match &app.api_key {
+        Some(k) => k,
+        None => return None, // no auth required
+    };
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    match provided {
+        Some(token) if token == api_key => None,
+        _ => Some(
+            Response::builder()
+                .status(StatusCode::UNAUTHORIZED)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_string(&json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": {"code": -32000, "message": "Unauthorized"}
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        ),
+    }
 }
 
 async fn post_mcp(
@@ -74,6 +122,10 @@ async fn post_mcp(
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> Response {
+    if let Some(resp) = check_auth(&app, &headers) {
+        return resp;
+    }
+
     let method = request
         .get("method")
         .and_then(|m| m.as_str())
@@ -163,17 +215,21 @@ async fn get_mcp() -> StatusCode {
 async fn delete_mcp(
     State(app): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> impl IntoResponse {
+) -> Response {
+    if let Some(resp) = check_auth(&app, &headers) {
+        return resp;
+    }
+
     let session_id = match headers.get("Mcp-Session-Id").and_then(|v| v.to_str().ok()) {
         Some(id) => id.to_string(),
-        None => return StatusCode::BAD_REQUEST,
+        None => return StatusCode::BAD_REQUEST.into_response(),
     };
 
     if app.sessions.lock().await.remove(&session_id).is_some() {
         info!("session terminated: {session_id}");
-        StatusCode::OK
+        StatusCode::OK.into_response()
     } else {
-        StatusCode::NOT_FOUND
+        StatusCode::NOT_FOUND.into_response()
     }
 }
 

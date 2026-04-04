@@ -61,6 +61,11 @@ struct Args {
     /// HTTP listen port (http mode only).
     #[arg(long, default_value = "3000")]
     port: u16,
+
+    /// API key for Bearer token authentication (http mode only).
+    /// If not set, no authentication is required.
+    #[arg(long)]
+    api_key: Option<String>,
 }
 
 fn main() {
@@ -94,7 +99,7 @@ fn main() {
             #[cfg(feature = "http")]
             {
                 let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-                rt.block_on(http::run_http(shared, args.port));
+                rt.block_on(http::run_http(shared, args.port, args.api_key));
             }
             #[cfg(not(feature = "http"))]
             {
