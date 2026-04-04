@@ -16,6 +16,7 @@ dealer-reasoner = { path = "../dealer/crates/dealer-reasoner", features = ["serd
 dealer-embed = { path = "../dealer/crates/dealer-embed", features = ["download-binaries"] }
 dealer-vector = { path = "../dealer/crates/dealer-vector" }
 dealer-bayes = { path = "../dealer/crates/dealer-bayes" }
+dealer-guidelines = { path = "../dealer/crates/dealer-guidelines", features = ["embed"] }
 
 # MCP / JSON-RPC
 serde = { version = "1", features = ["derive"] }

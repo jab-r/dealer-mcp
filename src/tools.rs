@@ -188,6 +188,34 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "retrieve_guidelines",
+            "description": "Retrieve clinical guideline passages relevant to a differential diagnosis. Returns ranked guideline chunks with source, section, recommendation class (I/IIa/IIb/III), and evidence level. Call this AFTER computing the differential to surface evidence-based treatment recommendations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "concept_iris": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "SNOMED IRIs of top posterior diagnoses from the differential"
+                    },
+                    "posteriors": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "description": "Posterior probabilities, parallel to concept_iris"
+                    },
+                    "clinical_context": {
+                        "type": "string",
+                        "description": "Free-text clinical summary (demographics, key findings, top diagnoses) for semantic search"
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "default": 10
+                    }
+                },
+                "required": ["concept_iris", "posteriors"]
+            }
+        },
+        {
             "name": "reset_patient",
             "description": "Reset the reasoner to its TBox-only state, discarding all patient findings and evidence. Call this between patients or to start a fresh encounter.",
             "inputSchema": {
@@ -213,6 +241,7 @@ pub fn call_tool(
         "get_labels" => tool_get_labels(args, session),
         "lookup_prevalence" => tool_lookup_prevalence(args, session),
         "pubmed_search" => tool_pubmed_search(args),
+        "retrieve_guidelines" => tool_retrieve_guidelines(args, session),
         "reset_patient" => tool_reset_patient(session),
         _ => Err(format!("unknown tool: {name}")),
     }
@@ -557,6 +586,46 @@ fn tool_pubmed_search(args: &Value) -> Result<Value, String> {
     }
 
     Ok(json!({ "results": results }))
+}
+
+fn tool_retrieve_guidelines(args: &Value, session: &DealerSession) -> Result<Value, String> {
+    let store = session
+        .shared
+        .guidelines
+        .as_ref()
+        .ok_or("Guidelines not loaded — provide --guideline-index, --guideline-model, --guideline-tokenizer")?;
+
+    let iris: Vec<String> = serde_json::from_value(
+        args.get("concept_iris").cloned().unwrap_or_default(),
+    )
+    .map_err(|e| format!("invalid concept_iris: {e}"))?;
+
+    let posteriors: Vec<f64> = serde_json::from_value(
+        args.get("posteriors").cloned().unwrap_or_default(),
+    )
+    .map_err(|e| format!("invalid posteriors: {e}"))?;
+
+    if iris.len() != posteriors.len() {
+        return Err("concept_iris and posteriors must have the same length".into());
+    }
+
+    let context = args
+        .get("clinical_context")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let max_results = args
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(10) as usize;
+
+    let pairs: Vec<(String, f64)> = iris.into_iter().zip(posteriors).collect();
+
+    let results = store
+        .retrieve_for_differential(&pairs, context, max_results)
+        .map_err(|e| e.to_string())?;
+
+    serde_json::to_value(&results).map_err(|e| e.to_string())
 }
 
 fn tool_reset_patient(session: &mut DealerSession) -> Result<Value, String> {

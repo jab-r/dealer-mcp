@@ -21,6 +21,7 @@ pub struct SharedState {
     pub label_map: HashMap<String, String>,
     pub prevalence_map: HashMap<String, f64>,
     pub bayes: Option<BayesDiagnostics>,
+    pub guidelines: Option<dealer_guidelines::GuidelineStore>,
 }
 
 /// Per-session mutable state (one per patient encounter).
@@ -49,6 +50,9 @@ impl SharedState {
         prevalence_path: Option<&str>,
         bayes_path: Option<&str>,
         bayes_config_path: Option<&str>,
+        guideline_index_path: Option<&str>,
+        guideline_model_path: Option<&str>,
+        guideline_tokenizer_path: Option<&str>,
     ) -> Result<Self, String> {
         let t = Instant::now();
         let snapshot = ReasonerSnapshot::load(tbox_path)?;
@@ -160,6 +164,30 @@ impl SharedState {
             }
         };
 
+        // ── Guideline store (optional) ───────────────────────────────
+        let guidelines = match (guideline_index_path, guideline_model_path, guideline_tokenizer_path) {
+            (Some(index_dir), Some(model), Some(tokenizer)) => {
+                info!("loading guideline store: {}", index_dir);
+                let embedder = dealer_embed::Embedder::from_files(
+                    model,
+                    tokenizer,
+                    dealer_embed::PoolingStrategy::MeanTokens,
+                )
+                .map_err(|e| format!("guideline embedder: {e}"))?;
+                let store = dealer_guidelines::GuidelineStore::load(
+                    std::path::Path::new(index_dir),
+                    embedder,
+                )
+                .map_err(|e| format!("guideline store: {e}"))?;
+                info!("guideline store ready");
+                Some(store)
+            }
+            _ => {
+                info!("guideline store disabled (missing --guideline-index/--guideline-model/--guideline-tokenizer)");
+                None
+            }
+        };
+
         Ok(Self {
             template_reasoner: reasoner,
             concept_map,
@@ -170,6 +198,7 @@ impl SharedState {
             label_map,
             prevalence_map,
             bayes,
+            guidelines,
         })
     }
 }

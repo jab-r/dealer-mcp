@@ -8,7 +8,10 @@
         "--tokenizer", "../dealer/sapbert/tokenizer.json",
         "--index", "../dealer/snomed_index/",
         "--labels", "../dealer/concept_labels.tsv",
-        "--prevalence", "../dealer/prevalence.tsv"
+        "--prevalence", "../dealer/prevalence.tsv",
+        "--guideline-index", "../dealer/guideline_index/",
+        "--guideline-model", "../dealer/biolord/model_quantized.onnx",
+        "--guideline-tokenizer", "../dealer/biolord/tokenizer.json"
       ]
     }
   }

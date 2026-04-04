@@ -1100,6 +1100,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dealer-guidelines"
+version = "0.1.6"
+dependencies = [
+ "dealer-embed",
+ "dealer-vector",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "dealer-mcp"
 version = "0.1.0"
 dependencies = [
@@ -1109,6 +1120,7 @@ dependencies = [
  "dealer-bayes",
  "dealer-core",
  "dealer-embed",
+ "dealer-guidelines",
  "dealer-reasoner",
  "dealer-vector",
  "rcgen",

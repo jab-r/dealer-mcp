@@ -62,6 +62,18 @@ struct Args {
     #[arg(long, default_value = "3000")]
     port: u16,
 
+    /// Path to pre-built guideline index directory.
+    #[arg(long)]
+    guideline_index: Option<String>,
+
+    /// Path to BioLORD ONNX model for guideline semantic search.
+    #[arg(long)]
+    guideline_model: Option<String>,
+
+    /// Path to BioLORD tokenizer.json for guideline semantic search.
+    #[arg(long)]
+    guideline_tokenizer: Option<String>,
+
     /// API key for Bearer token authentication (http mode only).
     /// If not set, no authentication is required.
     #[arg(long)]
@@ -88,6 +100,9 @@ fn main() {
             args.prevalence.as_deref(),
             args.bayes.as_deref(),
             args.bayes_config.as_deref(),
+            args.guideline_index.as_deref(),
+            args.guideline_model.as_deref(),
+            args.guideline_tokenizer.as_deref(),
         )
         .expect("failed to initialize DEALER state"),
     );

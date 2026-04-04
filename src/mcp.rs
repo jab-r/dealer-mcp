@@ -87,6 +87,12 @@ for each patient encounter:
 8. pubmed_search — Generate PubMed evidence URLs for the top finding↔diagnosis \
    associations so the clinician can review the literature.
 
+8.5. If guidelines are available, call retrieve_guidelines with the top 5-10 \
+     posterior IRIs and a clinical summary. Use the returned guideline passages \
+     to inform treatment recommendations. Cite specific sections and \
+     recommendation classes (e.g., \"Per AHA 2022, Class I-A: ...\"). \
+     Distinguish published guidelines from institutional protocols ([INSTITUTION] prefix).
+
 Important notes:
 - The LLM provides the medical knowledge (which findings suggest which diagnoses). \
   SNOMED provides structural classification; prevalence data provides Bayesian priors.
